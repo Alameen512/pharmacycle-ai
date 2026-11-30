@@ -60,6 +60,13 @@ const NAV_GROUPS: NavGroup[] = [
         title: 'Orders',
         subtitle: 'Manage incoming and outgoing medicine orders from other pharmacies.',
       },
+      {
+        href: '/delivery-requests',
+        label: 'Customer Orders',
+        icon: 'truck',
+        title: 'Customer Orders',
+        subtitle: 'Manage medicine orders and delivery requests from customers.',
+      },
     ],
   },
   {
@@ -180,7 +187,11 @@ function NavList({
   badges,
 }: {
   onNavigate?: () => void;
-  badges: { requests: number; alerts: number };
+  badges: {
+    requests: number;
+    deliveryRequests: number;
+    alerts: number;
+  };
 }) {
   const pathname = usePathname();
   const searchParams = useSearchParams();
@@ -206,6 +217,14 @@ function NavList({
       return (
         <span className="min-w-5 rounded-full bg-brand-100 px-1.5 py-0.5 text-center text-[11px] font-semibold text-brand-700">
           {badges.requests > 99 ? '99+' : badges.requests}
+        </span>
+      );
+    }
+
+    if (href === '/delivery-requests' && badges.deliveryRequests > 0) {
+      return (
+        <span className="min-w-5 rounded-full bg-brand-100 px-1.5 py-0.5 text-center text-[11px] font-semibold text-brand-700">
+          {badges.deliveryRequests > 99 ? '99+' : badges.deliveryRequests}
         </span>
       );
     }
@@ -383,6 +402,10 @@ export function Shell({ children }: { children: React.ReactNode }) {
     incoming: { PENDING: number };
   }>('/transfer-requests/summary');
 
+  const { data: deliverySummary } = useApi<{
+    PENDING: number;
+  }>('/delivery-requests/summary');
+
   useEffect(() => {
     const on = () => setBump((b) => b + 1);
 
@@ -414,6 +437,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
 
   const badges = {
     requests: requestSummary?.incoming.PENDING ?? 0,
+    deliveryRequests: deliverySummary?.PENDING ?? 0,
     alerts: unread,
   };
 

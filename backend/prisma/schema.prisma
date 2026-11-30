@@ -261,6 +261,7 @@ model SalesRecord {
   medicineId   String
   medicine     Medicine @relation(fields: [medicineId], references: [id], onDelete: Restrict)
   quantitySold Int
+  unitPrice    Decimal? @db.Decimal(12, 2)
   date         DateTime
   createdAt    DateTime @default(now())
 

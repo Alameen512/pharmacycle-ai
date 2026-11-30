@@ -473,6 +473,7 @@ router.post('/:id/sale', validate(saleSchema), async (req, res) => {
         pharmacyId: item.pharmacyId,
         medicineId: item.medicineId,
         quantitySold: req.body.quantity,
+        unitPrice: item.sellingPrice,
         date: req.body.date ? parseDateOnly(req.body.date) : new Date(),
       },
     });

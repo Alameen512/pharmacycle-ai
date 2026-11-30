@@ -87,6 +87,7 @@ app.use('/dashboard', require('./routes/dashboard'));
 app.use('/inventory', require('./routes/inventory'));
 app.use('/transfers', require('./routes/transfers'));
 app.use('/transfer-requests', require('./routes/transferRequests'));
+app.use('/delivery-requests', require('./routes/deliveryRequests'));
 app.use('/insights', require('./routes/insights'));
 app.use('/alerts', require('./routes/alerts'));
 app.use('/pharmacies', require('./routes/pharmacies'));

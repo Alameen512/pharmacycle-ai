@@ -21,6 +21,25 @@ type Counts = Record<
   number
 >;
 
+type SalesPeriod = {
+  unitsSold: number;
+  pricedUnitsSold: number;
+  unpricedUnitsSold: number;
+  revenue: number;
+  pricedRecordCount: number;
+  unpricedRecordCount: number;
+};
+
+type MedicineSales = SalesPeriod & {
+  medicineId: string;
+  name: string;
+  strength: string | null;
+  dosageForm: string | null;
+  category: string | null;
+  recordCount: number;
+  revenueComplete: boolean;
+};
+
 type Summary = {
   window: { days: number; from: string; to: string };
   categories: { category: string; records: number; units: number }[];
@@ -34,10 +53,27 @@ type Summary = {
   sales: {
     recordCount: number;
     unitsSold: number;
+    pricedUnitsSold: number;
+    unpricedUnitsSold: number;
+    pricedRecordCount: number;
+    unpricedRecordCount: number;
+    revenue: number;
+    revenueComplete: boolean;
     unitsOnHand: number;
     salesToStockRatio: number | null;
-    daily: { date: string; unitsSold: number }[];
-    monthly: { month: string; unitsSold: number }[];
+    daily: (SalesPeriod & { date: string })[];
+    monthly: (SalesPeriod & { month: string })[];
+    byMedicine: MedicineSales[];
+  };
+  transferSales: {
+    recordCount: number;
+    units: number;
+    revenue: number;
+  };
+  procurement: {
+    recordCount: number;
+    units: number;
+    revenue: number;
   };
 };
 
@@ -48,6 +84,9 @@ type ExportResult = {
 
 type ExportKey = 'inventory' | 'transfers' | 'sales';
 
+type SalesView = 'daily' | 'monthly';
+type SalesMetric = 'units' | 'revenue';
+
 const STAGES: [string, keyof Counts, string][] = [
   ['Pending', 'PENDING', '#f59e0b'],
   ['Accepted, awaiting receipt', 'ACCEPTED', '#2563eb'],
@@ -56,10 +95,22 @@ const STAGES: [string, keyof Counts, string][] = [
   ['Cancelled', 'CANCELLED', '#9ca3af'],
 ];
 
+const NGN = new Intl.NumberFormat('en-NG', {
+  style: 'currency',
+  currency: 'NGN',
+  maximumFractionDigits: 2,
+});
+
+function money(value: number | null | undefined) {
+  return NGN.format(Number(value || 0));
+}
+
 function Bars({
   rows,
+  formatValue = num,
 }: {
   rows: { label: string; value: number; color: string }[];
+  formatValue?: (value: number) => string;
 }) {
   const max = Math.max(1, ...rows.map((row) => row.value));
 
@@ -72,7 +123,7 @@ function Bars({
               {row.label}
             </span>
             <span className="shrink-0 text-sm font-semibold tabular-nums text-gray-900">
-              {num(row.value)}
+              {formatValue(row.value)}
             </span>
           </div>
 
@@ -91,6 +142,35 @@ function Bars({
   );
 }
 
+function MetricCard({
+  label,
+  value,
+  description,
+  tone = 'green',
+}: {
+  label: string;
+  value: string;
+  description: string;
+  tone?: 'green' | 'blue' | 'purple' | 'orange';
+}) {
+  const tones = {
+    green: 'bg-green-50/70 text-green-700',
+    blue: 'bg-blue-50/70 text-blue-700',
+    purple: 'bg-purple-50/70 text-purple-700',
+    orange: 'bg-orange-50/70 text-orange-700',
+  };
+
+  return (
+    <div className={`rounded-xl p-4 ${tones[tone]}`}>
+      <p className="text-xs font-medium">{label}</p>
+      <p className="mt-1 break-words text-xl font-bold tabular-nums text-gray-950">
+        {value}
+      </p>
+      <p className="mt-1 text-xs text-gray-500">{description}</p>
+    </div>
+  );
+}
+
 export default function AnalysisPage() {
   const { data, error, loading, reload } = useApi<Summary>(
     '/analytics/summary'
@@ -100,7 +180,8 @@ export default function AnalysisPage() {
   const [from, setFrom] = useState('');
   const [to, setTo] = useState('');
   const [busy, setBusy] = useState('');
-  const [salesView, setSalesView] = useState<'daily' | 'monthly'>('daily');
+  const [salesView, setSalesView] = useState<SalesView>('daily');
+  const [salesMetric, setSalesMetric] = useState<SalesMetric>('units');
   const [results, setResults] = useState<
     Record<string, ExportResult>
   >({});
@@ -199,20 +280,31 @@ export default function AnalysisPage() {
 
   const invalidDates = !!from && !!to && from > to;
 
-  const salesRows =
+  const periodRows =
     salesView === 'daily'
       ? sales.daily.slice(-14).map((item) => ({
           label: formatDate(item.date),
-          value: item.unitsSold,
+          value:
+            salesMetric === 'revenue'
+              ? item.revenue
+              : item.unitsSold,
           color: '#16a34a',
         }))
       : sales.monthly.map((item) => ({
           label: item.month,
-          value: item.unitsSold,
+          value:
+            salesMetric === 'revenue'
+              ? item.revenue
+              : item.unitsSold,
           color: '#2563eb',
         }));
 
-  const salesTotal = salesRows.reduce((sum, item) => sum + item.value, 0);
+  const periodTotal = periodRows.reduce(
+    (sum, item) => sum + item.value,
+    0
+  );
+
+  const medicineRows = sales.byMedicine.slice(0, 10);
 
   return (
     <div className="min-w-0 space-y-6 overflow-x-clip">
@@ -228,7 +320,7 @@ export default function AnalysisPage() {
           </h1>
 
           <p className="mt-1 text-sm text-gray-500">
-            Understand your stock, sales activity, pharmacy transfers and
+            Understand your stock, sales revenue, pharmacy transfers and
             business performance.
           </p>
         </div>
@@ -271,11 +363,15 @@ export default function AnalysisPage() {
           />
 
           <StatCard
-            label="Completed transfers"
-            value={transfers.completed}
-            icon="repeat"
+            label="Retail revenue"
+            value={money(sales.revenue)}
+            icon="chart"
             tone="blue"
-            hint="Both directions, all time"
+            hint={
+              sales.revenueComplete
+                ? 'All recorded sales have prices'
+                : 'Only sales with recorded prices'
+            }
           />
 
           <StatCard
@@ -341,7 +437,7 @@ export default function AnalysisPage() {
         </div>
       </div>
 
-      {/* Daily and monthly sales analytics */}
+      {/* Sales activity */}
       <PageCard
         title="Sales activity"
         action={
@@ -354,95 +450,358 @@ export default function AnalysisPage() {
           <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
             <div>
               <h3 className="text-sm font-semibold text-gray-900">
-                Units sold over time
+                Sales performance over time
               </h3>
               <p className="mt-1 text-xs text-gray-500">
-                Track recorded sales activity by day or month.
+                Compare quantities sold and revenue by day or month.
               </p>
             </div>
 
-            <div className="inline-flex w-fit rounded-lg bg-gray-100 p-1">
-              <button
-                type="button"
-                onClick={() => setSalesView('daily')}
-                className={`rounded-md px-3 py-1.5 text-xs font-medium transition ${
-                  salesView === 'daily'
-                    ? 'bg-white text-gray-900 shadow-sm'
-                    : 'text-gray-500 hover:text-gray-800'
-                }`}
-              >
-                Daily
-              </button>
+            <div className="flex flex-wrap gap-2">
+              <div className="inline-flex w-fit rounded-lg bg-gray-100 p-1">
+                <button
+                  type="button"
+                  onClick={() => setSalesView('daily')}
+                  className={`rounded-md px-3 py-1.5 text-xs font-medium transition ${
+                    salesView === 'daily'
+                      ? 'bg-white text-gray-900 shadow-sm'
+                      : 'text-gray-500 hover:text-gray-800'
+                  }`}
+                >
+                  Daily
+                </button>
 
-              <button
-                type="button"
-                onClick={() => setSalesView('monthly')}
-                className={`rounded-md px-3 py-1.5 text-xs font-medium transition ${
-                  salesView === 'monthly'
-                    ? 'bg-white text-gray-900 shadow-sm'
-                    : 'text-gray-500 hover:text-gray-800'
-                }`}
-              >
-                Monthly
-              </button>
+                <button
+                  type="button"
+                  onClick={() => setSalesView('monthly')}
+                  className={`rounded-md px-3 py-1.5 text-xs font-medium transition ${
+                    salesView === 'monthly'
+                      ? 'bg-white text-gray-900 shadow-sm'
+                      : 'text-gray-500 hover:text-gray-800'
+                  }`}
+                >
+                  Monthly
+                </button>
+              </div>
+
+              <div className="inline-flex w-fit rounded-lg bg-gray-100 p-1">
+                <button
+                  type="button"
+                  onClick={() => setSalesMetric('units')}
+                  className={`rounded-md px-3 py-1.5 text-xs font-medium transition ${
+                    salesMetric === 'units'
+                      ? 'bg-white text-gray-900 shadow-sm'
+                      : 'text-gray-500 hover:text-gray-800'
+                  }`}
+                >
+                  Units
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setSalesMetric('revenue')}
+                  className={`rounded-md px-3 py-1.5 text-xs font-medium transition ${
+                    salesMetric === 'revenue'
+                      ? 'bg-white text-gray-900 shadow-sm'
+                      : 'text-gray-500 hover:text-gray-800'
+                  }`}
+                >
+                  Revenue
+                </button>
+              </div>
             </div>
           </div>
 
           <div className="grid gap-4 sm:grid-cols-2">
-            <div className="rounded-xl bg-green-50/70 p-4">
-              <p className="text-xs font-medium text-green-700">
-                Total units sold
-              </p>
-              <p className="mt-1 text-2xl font-bold tabular-nums text-gray-950">
-                {num(sales.unitsSold)}
-              </p>
-              <p className="mt-1 text-xs text-gray-500">
-                Across the reporting period
-              </p>
-            </div>
+            <MetricCard
+              label="Total units sold"
+              value={num(sales.unitsSold)}
+              description="Across the reporting period"
+              tone="green"
+            />
 
-            <div className="rounded-xl bg-blue-50/70 p-4">
-              <p className="text-xs font-medium text-blue-700">
-                Sales records
-              </p>
-              <p className="mt-1 text-2xl font-bold tabular-nums text-gray-950">
-                {num(sales.recordCount)}
-              </p>
-              <p className="mt-1 text-xs text-gray-500">
-                Individual recorded sales entries
-              </p>
-            </div>
+            <MetricCard
+              label="Recorded retail revenue"
+              value={money(sales.revenue)}
+              description="Revenue from sales with recorded prices"
+              tone="blue"
+            />
+
+            <MetricCard
+              label="Priced units sold"
+              value={num(sales.pricedUnitsSold)}
+              description="Units included in revenue calculations"
+              tone="purple"
+            />
+
+            <MetricCard
+              label="Historical unpriced units"
+              value={num(sales.unpricedUnitsSold)}
+              description="Units sold before prices were recorded"
+              tone="orange"
+            />
           </div>
 
-          {salesRows.length > 0 ? (
-            <>
-              <div className="flex items-center justify-between gap-3">
-                <p className="text-xs font-medium text-gray-500">
-                  {salesView === 'daily'
-                    ? 'Daily breakdown (latest 14 days)'
-                    : 'Monthly breakdown'}
+          <div className="rounded-xl border border-gray-100 p-4">
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+              <p className="text-sm font-semibold text-gray-900">
+                {salesView === 'daily' ? 'Daily' : 'Monthly'}{' '}
+                {salesMetric === 'units' ? 'units sold' : 'revenue'}
+              </p>
+
+              <p className="text-sm font-semibold tabular-nums text-gray-900">
+                {salesMetric === 'units'
+                  ? `${num(periodTotal)} units`
+                  : money(periodTotal)}
+              </p>
+            </div>
+
+            {periodRows.length > 0 ? (
+              <Bars
+                rows={periodRows}
+                formatValue={
+                  salesMetric === 'revenue' ? money : num
+                }
+              />
+            ) : (
+              <EmptyState
+                title="No sales recorded yet"
+                body="Record sales from your inventory to see daily and monthly performance here."
+              />
+            )}
+          </div>
+
+          {!sales.revenueComplete && (
+            <div className="flex items-start gap-3 rounded-xl border border-amber-200 bg-amber-50 p-4">
+              <Icon
+                name="alert"
+                className="mt-0.5 h-5 w-5 shrink-0 text-amber-700"
+              />
+              <div>
+                <p className="text-sm font-semibold text-amber-900">
+                  Some historical sales have no recorded price
                 </p>
-                <p className="text-sm font-semibold tabular-nums text-gray-900">
-                  {num(salesTotal)} units
+                <p className="mt-1 text-xs leading-relaxed text-amber-800">
+                  {num(sales.unpricedUnitsSold)} units across{' '}
+                  {num(sales.unpricedRecordCount)} sales records have no
+                  stored selling price. They are included in units sold
+                  but excluded from revenue. No current price is used to
+                  estimate historical revenue.
                 </p>
               </div>
-
-              <Bars rows={salesRows} />
-            </>
-          ) : (
-            <EmptyState
-              title="No sales recorded yet"
-              body="Record sales from your inventory to see daily and monthly sales activity here."
-            />
+            </div>
           )}
 
           <p className="text-xs leading-relaxed text-gray-400">
-            This report tracks quantities sold, not sales revenue. Revenue
-            cannot currently be calculated because sale prices are not stored
-            in sales records.
+            Revenue is calculated from stored sale prices multiplied by
+            quantities sold. Historical records without a stored price
+            remain unpriced and are not treated as zero-value sales.
           </p>
         </div>
       </PageCard>
+
+      {/* Revenue by medicine */}
+      <PageCard
+        title="Sales by medicine"
+        action={
+          <span className="text-xs text-gray-400">
+            Top {Math.min(medicineRows.length, 10)} medicines
+          </span>
+        }
+      >
+        <div className="space-y-4 p-5">
+          <p className="text-xs text-gray-500">
+            Compare units sold and recorded revenue for individual
+            medicines during the reporting period.
+          </p>
+
+          {medicineRows.length > 0 ? (
+            <div className="overflow-x-auto">
+              <table className="w-full min-w-[620px] text-left text-sm">
+                <thead>
+                  <tr className="border-b border-gray-100 text-xs text-gray-500">
+                    <th className="px-3 py-3 font-medium">Medicine</th>
+                    <th className="px-3 py-3 text-right font-medium">
+                      Units sold
+                    </th>
+                    <th className="px-3 py-3 text-right font-medium">
+                      Priced units
+                    </th>
+                    <th className="px-3 py-3 text-right font-medium">
+                      Revenue
+                    </th>
+                    <th className="px-3 py-3 text-right font-medium">
+                      Price status
+                    </th>
+                  </tr>
+                </thead>
+
+                <tbody>
+                  {medicineRows.map((medicine) => (
+                    <tr
+                      key={medicine.medicineId}
+                      className="border-b border-gray-50 last:border-0"
+                    >
+                      <td className="px-3 py-3">
+                        <p className="font-medium text-gray-900">
+                          {medicine.name}
+                        </p>
+                        <p className="mt-0.5 text-xs text-gray-400">
+                          {[medicine.strength, medicine.dosageForm]
+                            .filter(Boolean)
+                            .join(' · ') || medicine.category || 'Medicine'}
+                        </p>
+                      </td>
+
+                      <td className="px-3 py-3 text-right tabular-nums text-gray-700">
+                        {num(medicine.unitsSold)}
+                      </td>
+
+                      <td className="px-3 py-3 text-right tabular-nums text-gray-700">
+                        {num(medicine.pricedUnitsSold)}
+                      </td>
+
+                      <td className="px-3 py-3 text-right font-semibold tabular-nums text-gray-900">
+                        {medicine.revenueComplete
+                          ? money(medicine.revenue)
+                          : `${money(medicine.revenue)}*`}
+                      </td>
+
+                      <td className="px-3 py-3 text-right">
+                        {medicine.revenueComplete ? (
+                          <span className="inline-flex rounded-full bg-green-50 px-2 py-1 text-xs font-medium text-green-700">
+                            Complete
+                          </span>
+                        ) : (
+                          <span className="inline-flex rounded-full bg-amber-50 px-2 py-1 text-xs font-medium text-amber-700">
+                            Partial
+                          </span>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : (
+            <EmptyState
+              title="No medicine sales yet"
+              body="Medicine-level sales performance will appear here when sales are recorded."
+            />
+          )}
+
+          {medicineRows.some((medicine) => !medicine.revenueComplete) && (
+            <p className="text-xs text-gray-400">
+              * Partial revenue: some units for this medicine have no
+              recorded historical price and are excluded from the amount.
+            </p>
+          )}
+
+          {sales.byMedicine.length > 10 && (
+            <p className="text-xs text-gray-400">
+              Showing the first 10 medicines in the report.
+            </p>
+          )}
+        </div>
+      </PageCard>
+
+      {/* B2B transfer sales and procurement */}
+      <section>
+        <div className="mb-3">
+          <h2 className="text-sm font-semibold text-gray-900">
+            Pharmacy transfer finances
+          </h2>
+          <p className="mt-1 text-xs text-gray-500">
+            Business-to-business transfers are separate from retail
+            customer sales.
+          </p>
+        </div>
+
+        <div className="grid gap-5 xl:grid-cols-2">
+          <PageCard title="Transfer sales">
+            <div className="space-y-4 p-5">
+              <div className="flex items-start gap-3">
+                <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-green-50 text-green-700">
+                  <Icon name="trendingUp" className="h-5 w-5" />
+                </span>
+                <div>
+                  <h3 className="text-sm font-semibold text-gray-900">
+                    Revenue from supplying pharmacies
+                  </h3>
+                  <p className="mt-1 text-xs text-gray-500">
+                    Completed transfers where your pharmacy supplied
+                    another pharmacy.
+                  </p>
+                </div>
+              </div>
+
+              <p className="text-2xl font-bold tabular-nums text-gray-950">
+                {money(data.transferSales.revenue)}
+              </p>
+
+              <div className="grid grid-cols-2 gap-3">
+                <MetricCard
+                  label="Completed records"
+                  value={num(data.transferSales.recordCount)}
+                  description="Supplier-side transfers"
+                  tone="green"
+                />
+                <MetricCard
+                  label="Units supplied"
+                  value={num(data.transferSales.units)}
+                  description="Units transferred out"
+                  tone="blue"
+                />
+              </div>
+            </div>
+          </PageCard>
+
+          <PageCard title="Procurement">
+            <div className="space-y-4 p-5">
+              <div className="flex items-start gap-3">
+                <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-purple-50 text-purple-700">
+                  <Icon name="shoppingCart" className="h-5 w-5" />
+                </span>
+                <div>
+                  <h3 className="text-sm font-semibold text-gray-900">
+                    Purchases from other pharmacies
+                  </h3>
+                  <p className="mt-1 text-xs text-gray-500">
+                    Completed transfers where your pharmacy received
+                    stock from another pharmacy.
+                  </p>
+                </div>
+              </div>
+
+              <p className="text-2xl font-bold tabular-nums text-gray-950">
+                {money(data.procurement.revenue)}
+              </p>
+
+              <div className="grid grid-cols-2 gap-3">
+                <MetricCard
+                  label="Completed records"
+                  value={num(data.procurement.recordCount)}
+                  description="Buyer-side transfers"
+                  tone="purple"
+                />
+                <MetricCard
+                  label="Units received"
+                  value={num(data.procurement.units)}
+                  description="Units transferred in"
+                  tone="blue"
+                />
+              </div>
+            </div>
+          </PageCard>
+        </div>
+
+        <p className="mt-3 text-xs leading-relaxed text-gray-400">
+          Transfer sales and procurement are reported separately from
+          retail revenue. Procurement represents stock acquisition,
+          not retail sales. These figures are based on completed
+          transfers and their recorded amounts.
+        </p>
+      </section>
 
       {/* Inventory and transfer analytics */}
       <section className="grid min-w-0 gap-5 xl:grid-cols-2">
@@ -715,16 +1074,18 @@ export default function AnalysisPage() {
                     Export sales records
                   </h3>
                   <p className="mt-1 text-xs leading-relaxed text-gray-500">
-                    Download recorded medicine sales and quantities sold.
+                    Download recorded medicine sales, quantities, unit
+                    prices and calculated sale amounts.
                   </p>
                 </div>
               </div>
 
               <div className="rounded-xl bg-gray-50 p-4">
                 <p className="text-xs leading-relaxed text-gray-600">
-                  Includes medicine details, units sold, sale dates and
-                  record timestamps. Sales are filtered by the selected
-                  date range.
+                  Includes medicine details, units sold, sale dates,
+                  unit selling prices and total amounts in naira.
+                  Historical sales without a stored price are marked
+                  as not recorded instead of being estimated.
                 </p>
               </div>
 
@@ -791,12 +1152,13 @@ export default function AnalysisPage() {
           </p>
           <p className="mt-1 text-xs leading-relaxed text-gray-500">
             Analytics are generated from records currently available in
-            your PharmaCycle.AI account. Sales metrics use the reporting
-            period shown above, while completed transfers and verified
-            partners follow their respective all-time counts. Sales
-            exports contain quantities, not revenue. CSV exports can be
-            opened with Microsoft Excel, Google Sheets or other
-            spreadsheet applications.
+            your PharmaCycle.AI account. Retail revenue only includes
+            sales with recorded prices. Historical unpriced sales are
+            still counted as units sold but are excluded from revenue.
+            Completed B2B transfer sales and procurement are reported
+            separately from retail sales. CSV exports can be opened with
+            Microsoft Excel, Google Sheets or other spreadsheet
+            applications.
           </p>
         </div>
       </div>
